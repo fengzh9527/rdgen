@@ -259,6 +259,20 @@ jobs:
           WS_RENDEZVOUS_PORT=$((RELAY_PORT + 1))
           WS_RELAY_PORT=$((WS_RENDEZVOUS_PORT + 1))
 
+          # API 地址：rdgen 表单留空时，它会自己拼一个 "主机:21114"（没有协议）。
+          # 客户端会把这种值当成"用户显式配置的 API"，不再走自动推导，请求直接失败。
+          # 官方客户端本来就支持不填：api-server 为空时用 rendezvous 地址推导出
+          # http://主机:21114（见 rustdesk src/common.rs 的 get_api_server_）。
+          # 所以这里把"等于自动拼接值"也视为没填，保留官方默认。
+          AUTO_API="${SERVER_DOMAIN%%:*}:21114"
+          if [ -z "$API_SERVER" ] || [ "$API_SERVER" = "$AUTO_API" ]; then
+            API_IS_DEFAULT=true
+            echo "API 地址未填（或等于自动拼接值），保留官方默认，由客户端按服务器地址推导"
+          else
+            API_IS_DEFAULT=false
+            echo "使用手填 API 地址：$API_SERVER"
+          fi
+
           echo "Setting server: $SERVER_DOMAIN"
           echo "Setting ports: $SERVER_PORT, $RELAY_PORT, $WS_RENDEZVOUS_PORT, $WS_RELAY_PORT"
 
@@ -271,7 +285,9 @@ jobs:
           sed -i -e "s|pub const WS_RELAY_PORT: i32 = [0-9][0-9]*;|pub const WS_RELAY_PORT: i32 = $WS_RELAY_PORT;|" ./libs/hbb_common/src/config.rs
 
           sed -i -e "s|OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=|$SERVER_KEY|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|https://admin.rustdesk.com|$API_SERVER|" ./src/common.rs
+          if [ "$API_IS_DEFAULT" = false ]; then
+            sed -i -e "s|https://admin.rustdesk.com|$API_SERVER|" ./src/common.rs
+          fi
 
           echo "=== Verification ==="
           grep -nE "RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
@@ -534,7 +550,27 @@ jobs:
         shell: bash
         run: |
           # allowCustom.py renames the runtime path to custom_.txt.
-          echo -n "${{ env.custom }}" | cat > ./Release/custom_.txt
+          CUSTOM="${{ env.custom }}"
+          # custom_.txt 是客户端运行时真正读的配置。rdgen 在表单留空时会写一行
+          # api-server=主机:21114（没有协议），客户端把它当成"用户显式配置"，
+          # 不再走自动推导，请求就失败了。
+          # 官方逻辑：api-server 为空时按 custom-rendezvous-server 推导出
+          # http://主机:21114（rustdesk src/common.rs get_api_server_）。
+          # 所以识别出这种自动拼接值就删掉整行，恢复"留空"。
+          RENDEZVOUS=$(printf '%s\n' "$CUSTOM" | sed -n 's/^custom-rendezvous-server=//p' | head -n1)
+          AUTO_API="${RENDEZVOUS%%:*}:21114"
+          API_LINE=$(printf '%s\n' "$CUSTOM" | grep -m1 '^api-server=' || true)
+          if [ -n "$API_LINE" ]; then
+            API_VAL="${API_LINE#api-server=}"
+            if [ -z "$API_VAL" ] || [ "$API_VAL" = "$AUTO_API" ]; then
+              CUSTOM=$(printf '%s\n' "$CUSTOM" | sed '/^api-server=/d')
+              echo "api-server 视为未填，已移除该行；客户端将从 $RENDEZVOUS 自动推导"
+            else
+              echo "保留手填的 api-server=$API_VAL"
+            fi
+          fi
+          printf '%s' "$CUSTOM" > ./Release/custom_.txt
+          grep -m1 '^api-server=' ./Release/custom_.txt || echo "custom_.txt 无 api-server 行（留空，符合预期）"
 
       - name: Build self-extracted executable
         shell: bash

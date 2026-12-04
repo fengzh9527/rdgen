@@ -1,0 +1,125 @@
+# 编译完成 → 企业微信群机器人通知
+#
+# 位置：fork 仓库 .github/workflows/notify-wecom.yml（默认分支 master）
+# 前提：仓库 Settings → Secrets and variables → Actions 里加一条
+#   Name:  WECOM_WEBHOOK
+#   Value: 企业微信群机器人完整地址（https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx）
+#
+# 原理：workflow_run 旁听编译工作流结束事件，不改动上游任何编译文件，
+#       所以以后 Sync fork 不会冲突。
+# 特点：额外查一次本次运行的步骤结论，能识别"安装包回传失败（exe/msi 缺失）"，
+#       避免把"编译成功但产物没传上来"误报成完成。
+
+name: 编译完成通知
+
+on:
+  workflow_run:
+    workflows:
+      - "Custom Windows Client Generator"
+      - "Custom Windows x86 Client Generator"
+      - "Custom Linux Client Generator"
+      - "Custom macOS Client Generator"
+      - "Custom Android Client Generator"
+    types:
+      - completed
+  # 支持手动触发，用于测试 webhook 是否配好
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 推送到企业微信
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          GH_TOKEN: ${{ github.token }}
+          # 控制台地址不硬编码：优先取仓库 Variables 的 RDGEN_URL（Settings → Secrets and variables → Actions → Variables），
+          # 没有就复用已有的 GENURL Secret（rdgen 回传用的同一个公网地址），两者都没有则回退到 Actions 运行列表页。
+          CONSOLE_URL: ${{ vars.RDGEN_URL || secrets.GENURL }}
+        run: |
+          set -u
+
+          if [ -z "${WECOM_WEBHOOK:-}" ]; then
+            echo "::error::未配置 WECOM_WEBHOOK，请到 Settings → Secrets and variables → Actions 添加"
+            exit 1
+          fi
+
+          # 去掉首尾空白（GENURL 历史上踩过末尾带空格的坑）
+          CONSOLE_URL=$(printf '%s' "${CONSOLE_URL:-}" | tr -d '[:space:]')
+          if [ -z "$CONSOLE_URL" ]; then
+            CONSOLE_URL="https://github.com/${{ github.repository }}/actions"
+          fi
+          echo "控制台地址：$CONSOLE_URL"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CONTENT=$(printf '✅ **rdgen 通知链路测试成功**\n\n这条消息来自 GitHub Actions。以后每次编译结束都会自动推送。\n\n[打开 rdgen 控制台](%s)' "$CONSOLE_URL")
+          else
+            CONCLUSION="${{ github.event.workflow_run.conclusion }}"
+            RUN_NAME="${{ github.event.workflow_run.name }}"
+            RUN_URL="${{ github.event.workflow_run.html_url }}"
+            RUN_NUMBER="${{ github.event.workflow_run.run_number }}"
+            RUN_ID="${{ github.event.workflow_run.id }}"
+
+            # 查本次运行的步骤结论，确认安装包是否真的回传成功
+            UPLOAD_STATE="未知"
+            JOBS_JSON=$(curl -sS --max-time 30 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs/${RUN_ID}/jobs?per_page=100" 2>/dev/null || echo '{}')
+            STEP_STATES=$(echo "$JOBS_JSON" | jq -r '[.jobs[]?.steps[]? | select(.name | test("send file"; "i")) | .conclusion] | join(",")' 2>/dev/null || echo "")
+            case "$STEP_STATES" in
+              *failure*|*timed_out*|*cancelled*) UPLOAD_STATE="失败（安装包可能缺失，需重新生成）" ;;
+              "") UPLOAD_STATE="未检测到回传步骤" ;;
+              *) UPLOAD_STATE="成功" ;;
+            esac
+
+            case "$CONCLUSION" in
+              success)
+                if [ "$UPLOAD_STATE" = "成功" ]; then
+                  EMOJI="✅"; TITLE="客户端编译完成"
+                  HINT="安装包已回传到 rdgen 控制台，请及时下载（容器重建会清空产物）。"
+                else
+                  EMOJI="⚠️"; TITLE="客户端编译完成，但回传异常"
+                  HINT="编译成功了，安装包可能没传完整。请打开日志确认，或重新生成一次。"
+                fi
+                ;;
+              cancelled)
+                EMOJI="⚪"; TITLE="客户端编译已取消"
+                HINT="本次未生成安装包，需要的话请重新生成。"
+                ;;
+              *)
+                EMOJI="❌"; TITLE="客户端编译失败"
+                HINT="请点开编译日志排查，修复后重新生成。"
+                ;;
+            esac
+
+            CONTENT=$(printf '%s **%s**\n\n> 工作流：%s\n> 第 %s 次运行\n> 结论：%s\n> 回传：%s\n\n[查看编译日志](%s)\n[打开 rdgen 控制台](%s)\n\n%s' \
+              "$EMOJI" "$TITLE" "$RUN_NAME" "$RUN_NUMBER" "$CONCLUSION" "$UPLOAD_STATE" "$RUN_URL" "$CONSOLE_URL" "$HINT")
+          fi
+
+          jq -n --arg content "$CONTENT" \
+            '{msgtype:"markdown",markdown:{content:$content}}' > payload.json
+
+          echo "----- 将发送的内容 -----"
+          jq -r '.markdown.content' payload.json
+          echo "------------------------"
+
+          HTTP_CODE=$(curl -sS -o response.json -w '%{http_code}' \
+            --max-time 30 \
+            -X POST "$WECOM_WEBHOOK" \
+            -H 'Content-Type: application/json' \
+            --data-binary @payload.json)
+
+          echo "HTTP $HTTP_CODE"
+          cat response.json
+
+          if [ "$HTTP_CODE" != "200" ] || ! grep -q '"errcode":0' response.json; then
+            echo "::error::企业微信推送失败，检查 Webhook 地址是否正确、机器人是否还在群里"
+            exit 1
+          fi
+
+          echo "推送成功"
