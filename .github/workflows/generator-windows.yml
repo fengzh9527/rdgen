@@ -833,6 +833,31 @@ jobs:
             curl -sS -i --connect-timeout 30 --max-time 1500 --retry 5 --retry-delay 10 --retry-all-errors -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
             curl -sS -i --connect-timeout 30 --max-time 1500 --retry 5 --retry-delay 10 --retry-all-errors -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client || true
 
+      - name: notify success with download links
+        if: ${{ env.rdgen == 'true' && success() }}
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          GENURL: ${{ secrets.GENURL }}
+          RDGEN_UUID: ${{ env.uuid }}
+          RDGEN_NAME: ${{ env.filename }}
+        run: |
+          set -u
+          if [ -z "${WECOM_WEBHOOK:-}" ]; then
+            echo "未配置 WECOM_WEBHOOK，跳过成功通知（失败兜底由 notify-wecom.yml 负责）"
+            exit 0
+          fi
+          GENURL=$(printf '%s' "$GENURL" | tr -d '[:space:]')
+          # 只在推送失败时告警，不让整个 run 变红（产物已回传成功）
+          CONTENT=$(printf '✅ **%s 编译完成**\n> [下载安装包 %s.exe](%s/download/?filename=%s.exe&uuid=%s)\n> [下载安装包 %s.msi](%s/download/?filename=%s.msi&uuid=%s)' \
+            "$RDGEN_NAME" "$RDGEN_NAME" "$GENURL" "$RDGEN_NAME" "$RDGEN_UUID" \
+            "$RDGEN_NAME" "$GENURL" "$RDGEN_NAME" "$RDGEN_UUID")
+          jq -n --arg content "$CONTENT" '{msgtype:"markdown",markdown:{content:$content}}' > wecom.json
+          HTTP_CODE=$(curl -sS -o wecom_resp.json -w '%{http_code}' --max-time 30 -X POST "$WECOM_WEBHOOK" -H 'Content-Type: application/json' --data-binary @wecom.json)
+          echo "HTTP $HTTP_CODE"
+          if [ "$HTTP_CODE" != "200" ] || ! grep -q '"errcode":0' wecom_resp.json; then
+            echo "::warning::企业微信成功通知发送失败（安装包本身已回传成功，可在控制台下载）"
+          fi
+
       - name: send file to api server
         if: ${{ env.rdgen == 'false' }}
         uses: nick-fields/retry@v4

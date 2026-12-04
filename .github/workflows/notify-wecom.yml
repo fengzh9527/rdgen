@@ -71,6 +71,9 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/${{ github.repository }}/actions/runs/${RUN_ID}/jobs?per_page=100" 2>/dev/null || echo '{}')
             STEP_STATES=$(echo "$JOBS_JSON" | jq -r '[.jobs[]?.steps[]? | select(.name | test("send file"; "i")) | .conclusion] | join(",")' 2>/dev/null || echo "")
+            # 编译工作流成功后会自己发"带下载链接"的成功通知（notify success 步骤），
+            # 这里只在它没发出来时兜底
+            NOTIFY_STEP_STATE=$(echo "$JOBS_JSON" | jq -r '[.jobs[]?.steps[]? | select(.name | test("notify success"; "i")) | .conclusion] | join(",")' 2>/dev/null || echo "")
             case "$STEP_STATES" in
               *failure*|*timed_out*|*cancelled*) UPLOAD_STATE="失败（安装包可能缺失，需重新生成）" ;;
               "") UPLOAD_STATE="未检测到回传步骤" ;;
@@ -79,6 +82,10 @@ jobs:
 
             case "$CONCLUSION" in
               success)
+                if [ "$NOTIFY_STEP_STATE" = "success" ]; then
+                  echo "编译工作流已自行发送成功通知（含下载链接），跳过本次推送"
+                  exit 0
+                fi
                 if [ "$UPLOAD_STATE" = "成功" ]; then
                   EMOJI="✅"; TITLE="客户端编译完成"
                   HINT="安装包已回传到 rdgen 控制台，请及时下载（容器重建会清空产物）。"
