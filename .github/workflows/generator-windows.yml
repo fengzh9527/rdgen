@@ -837,6 +837,10 @@ jobs:
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
+          # 强制 packer 重新编译：让 winres 重新读取已替换的 res/icon.ico，
+          # 否则 cargo 命中之前 --portable 阶段的缓存，安装包 exe 会保留官方图标
+          touch build.rs
+          cargo clean -p rustdesk-portable-packer 2>/dev/null || true
           python3 ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/${{ env.appname }}.exe"
           popd
           mkdir -p ./SignOutput

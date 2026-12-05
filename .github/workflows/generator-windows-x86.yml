@@ -670,6 +670,8 @@ jobs:
           # `cargo build --bins` does not build it) and it embeds
           # libs/portable/app_metadata.toml via include_bytes!, so compile it
           # explicitly AFTER generate.py creates that file.
+          # 强制重编译，让 winres 读取已替换的 res/icon.ico，避免命中缓存保留官方图标
+          cargo clean -p rustdesk-portable-packer --target ${{ matrix.job.target }} 2>/dev/null || true
           cargo build --target ${{ matrix.job.target }} --package rustdesk-portable-packer --release
           mkdir -p ./SignOutput
           mv ./target/${{ matrix.job.target }}/release/rustdesk-portable-packer.exe "./SignOutput/rustdesk.exe"
