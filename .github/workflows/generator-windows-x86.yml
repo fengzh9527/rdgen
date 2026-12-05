@@ -616,7 +616,12 @@ jobs:
           ).decode("ascii")
           with open("./Release/custom_.txt", "w", encoding="ascii") as f:
               f.write(encoded)
-          print("Removed automatic api-server from custom_.txt" if removed else "Kept explicit api-server in custom_.txt")
+          if removed:
+              print("Removed automatic api-server from custom_.txt")
+          elif api_is_default:
+              print("custom_.txt has no explicit api-server")
+          else:
+              print(f"Kept explicit api-server: {api}")
           PY
 
       - name: Build self-extracted executable
@@ -676,6 +681,8 @@ jobs:
 
       - name: notify success with download links
         if: ${{ env.rdgen == 'true' && success() }}
+        continue-on-error: true
+        shell: bash
         env:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           GENURL: ${{ secrets.GENURL }}
