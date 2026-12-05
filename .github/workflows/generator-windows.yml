@@ -796,39 +796,6 @@ jobs:
               print(f"Kept explicit api-server: {api}")
           PY
 
-      - name: show app name next to tab icon
-        continue-on-error: true
-        shell: bash
-        run: |
-          # RustDesk 1.5.3 的标签栏默认只画图标：DesktopTab 的 showTitle 默认 false，
-          # 而且标题文字是写死的 "RustDesk"（const，翻译替换不到）。
-          # 这里把标题打开、改用 APP_NAME（custom_.txt 里的 app-name），
-          # 左上角图标右边就会显示客户端自己的名字。
-          F=./flutter/lib/desktop/widgets/tabbar_widget.dart
-          if [ ! -f "$F" ]; then
-            echo "::warning::$F not found, skip tab title patch"
-            exit 0
-          fi
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          p = Path("./flutter/lib/desktop/widgets/tabbar_widget.dart")
-          s = p.read_text(encoding="utf-8")
-          s, n1 = re.subn(r"this\.showTitle = false,", "this.showTitle = true,", s, count=1)
-          s, n2 = re.subn(
-              r'child: const Text\(\s*"RustDesk",\s*style: TextStyle\(fontSize: 13\),\s*\)',
-              "child: Text(\n                              appName,\n                              style: TextStyle(fontSize: 13),\n                            )",
-              s,
-              count=1,
-          )
-          p.write_text(s, encoding="utf-8")
-          print(f"showTitle patched: {n1}, title text patched: {n2}")
-          if n1 != 1 or n2 != 1:
-              print("::warning::tab title patch did not fully apply; check upstream tabbar_widget.dart")
-          PY
-          grep -n -A3 "offstage: !showTitle" "$F" || true
-
       - name: Build self-extracted executable
         shell: bash
         if: env.UPLOAD_ARTIFACT == 'true'
