@@ -896,7 +896,7 @@ jobs:
         shell: bash
         env:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
-          GENURL: ${{ secrets.GENURL }}
+          RDGEN_URL: ${{ secrets.GENURL }}
           RDGEN_UUID: ${{ env.uuid }}
           RDGEN_NAME: ${{ env.filename }}
         run: |
@@ -905,7 +905,7 @@ jobs:
             echo "未配置 WECOM_WEBHOOK，跳过成功通知（失败兜底由 notify-wecom.yml 负责）"
             exit 0
           fi
-          GENURL=$(printf '%s' "$GENURL" | tr -d '[:space:]')
+          GENURL=$(printf '%s' "$RDGEN_URL" | tr -d '[:space:]')
           # 只在推送失败时告警，不让整个 run 变红（产物已回传成功）
           CONTENT=$(printf '✅ **%s 编译完成**\n> [下载安装包 %s.exe](%s/download/?filename=%s.exe&uuid=%s)\n> [下载安装包 %s.msi](%s/download/?filename=%s.msi&uuid=%s)' \
             "$RDGEN_NAME" "$RDGEN_NAME" "$GENURL" "$RDGEN_NAME" "$RDGEN_UUID" \
