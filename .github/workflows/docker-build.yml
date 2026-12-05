@@ -1,6 +1,12 @@
 name: update docker image
 
 on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to push (leave empty for latest)'
+        required: false
+        default: 'latest'
   push:
     branches:
       - dev
@@ -14,7 +20,11 @@ jobs:
     steps:
       - name: set docker image tag
         run: |
-          if [[ "${{ github.ref }}" == "refs/heads/dev" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.image_tag }}"
+            echo "IMAGE_TAG=${tag:-latest}" >> "$GITHUB_ENV"
+            echo "CREATE_IMAGE=true" >> "$GITHUB_ENV"
+          elif [[ "${{ github.ref }}" == "refs/heads/dev" ]]; then
             echo "IMAGE_TAG=dev" >> "$GITHUB_ENV"
             echo "CREATE_IMAGE=true" >> "$GITHUB_ENV"
           elif [[ "${{ github.ref_type }}" == "tag" ]]; then
