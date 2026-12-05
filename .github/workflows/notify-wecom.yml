@@ -82,10 +82,15 @@ jobs:
 
             case "$CONCLUSION" in
               success)
-                if [ "$NOTIFY_STEP_STATE" = "success" ]; then
-                  echo "编译工作流已自行发送成功通知（含下载链接），跳过本次推送"
-                  exit 0
-                fi
+                # 多 job 工作流会拼出 success,success,success，所以只要非空且没有失败/跳过就视为已自行通知
+                case "$NOTIFY_STEP_STATE" in
+                  ""|*failure*|*timed_out*|*cancelled*|*skipped*)
+                    ;; # 通知步骤没跑或有失败 → 继续兜底
+                  *)
+                    echo "编译工作流已自行发送成功通知（含下载链接），跳过本次推送"
+                    exit 0
+                    ;;
+                esac
                 if [ "$UPLOAD_STATE" = "成功" ]; then
                   EMOJI="✅"; TITLE="客户端编译完成"
                   HINT="安装包已回传到 rdgen 控制台，请及时下载（容器重建会清空产物）。"
