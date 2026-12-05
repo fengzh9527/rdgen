@@ -354,10 +354,61 @@ jobs:
           sed -i -e "s|pub const WS_RELAY_PORT: i32 = [0-9][0-9]*;|pub const WS_RELAY_PORT: i32 = $WS_RELAY_PORT;|" ./libs/hbb_common/src/config.rs
 
           sed -i -e "s|OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=|$SERVER_KEY|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|https://admin.rustdesk.com|$API_SERVER|" ./src/common.rs
+
+          # API 留空（或等于自动拼接值）时，不能把 admin.rustdesk.com 替换成空。
+          # RustDesk 1.5.x 的 API 自动推导读取 PROD_RENDEZVOUS_SERVER，
+          # 设置它即可推导出 http://主机:21114；手填时才替换 src/common.rs。
+          AUTO_API="${SERVER_DOMAIN%%:*}:21114"
+          if [ -z "$API_SERVER" ] || [ "$API_SERVER" = "$AUTO_API" ]; then
+            API_IS_DEFAULT=true
+            echo "API 地址未填（或等于自动拼接值），设置 PROD_RENDEZVOUS_SERVER 以启用自动推导"
+          else
+            API_IS_DEFAULT=false
+            if [[ ! "$API_SERVER" =~ ^https?:// ]]; then
+              echo "Error: API_SERVER must start with http:// or https://, got: '$API_SERVER'"
+              exit 1
+            fi
+            echo "使用手填 API 地址：$API_SERVER"
+          fi
+          export API_IS_DEFAULT
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          server = os.environ["SERVER_DOMAIN"]
+          api = os.environ["API_SERVER"]
+          if os.environ["API_IS_DEFAULT"] == "true":
+              path = "./libs/hbb_common/src/config.rs"
+              with open(path, "r", encoding="utf-8") as f:
+                  source = f.read()
+              pattern = r'(pub\s+static\s+ref\s+PROD_RENDEZVOUS_SERVER\s*:\s*RwLock<String>\s*=\s*RwLock::new\()"(?:[^"\\]|\\.)*"(\s*\.to_owned\(\)\s*\)\s*;)'
+              source, count = re.subn(
+                  pattern,
+                  lambda m: m.group(1) + json.dumps(server) + m.group(2),
+                  source,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("PROD_RENDEZVOUS_SERVER definition not found")
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(source)
+          else:
+              path = "./src/common.rs"
+              with open(path, "r", encoding="utf-8") as f:
+                  source = f.read()
+              if "https://admin.rustdesk.com" not in source:
+                  raise SystemExit("default API server definition not found")
+              source = source.replace("https://admin.rustdesk.com", api, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(source)
+          PY
 
           echo "=== Verification ==="
-          grep -nE "RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
+          grep -nE "PROD_RENDEZVOUS_SERVER|RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
+          if [ "$API_IS_DEFAULT" = false ]; then
+            grep -n "admin.rustdesk.com\|$API_SERVER" ./src/common.rs | head -5
+          fi
 
       - name: allow custom.txt
         uses: nick-fields/retry@v4
@@ -373,7 +424,39 @@ jobs:
             python forcePresetPassword.py
             wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
-            echo -n '${{ env.custom }}' > ./custom_.txt
+            # 删除 rdgen 在 API 留空时写入的无协议 "主机:21114"，让客户端用
+            # 编译阶段设置的 PROD_RENDEZVOUS_SERVER 推导出 http://主机:21114。
+            CUSTOM='${{ env.custom }}' SERVER_DOMAIN='${{ env.server }}' API_SERVER='${{ env.apiServer }}' python3 - <<'PY'
+            import base64
+            import json
+            import os
+
+            raw = os.environ["CUSTOM"].strip()
+            data = json.loads(base64.b64decode(raw, validate=True))
+            server = os.environ["SERVER_DOMAIN"]
+            api = os.environ["API_SERVER"]
+            auto_api = f"{server.split(':', 1)[0]}:21114"
+            api_is_default = not api or api == auto_api
+            removed = False
+            for section in ("override-settings", "default-settings"):
+                settings = data.get(section, {})
+                if "api-server" in settings:
+                    value = settings["api-server"]
+                    if api_is_default and (not value or value == auto_api):
+                        del settings["api-server"]
+                        removed = True
+            encoded = base64.b64encode(
+                json.dumps(data, separators=(",", ":")).encode("utf-8")
+            ).decode("ascii")
+            with open("./custom_.txt", "w", encoding="ascii") as f:
+                f.write(encoded)
+            if removed:
+                print("Removed automatic api-server from custom_.txt")
+            elif api_is_default:
+                print("custom_.txt has no explicit api-server")
+            else:
+                print(f"Kept explicit api-server: {api}")
+            PY
 
       - name: apply theme colors
         shell: bash
@@ -1080,10 +1163,61 @@ jobs:
           sed -i -e "s|pub const WS_RELAY_PORT: i32 = [0-9][0-9]*;|pub const WS_RELAY_PORT: i32 = $WS_RELAY_PORT;|" ./libs/hbb_common/src/config.rs
 
           sed -i -e "s|OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=|$SERVER_KEY|" ./libs/hbb_common/src/config.rs
-          sed -i -e "s|https://admin.rustdesk.com|$API_SERVER|" ./src/common.rs
+
+          # API 留空（或等于自动拼接值）时，不能把 admin.rustdesk.com 替换成空。
+          # RustDesk 1.5.x 的 API 自动推导读取 PROD_RENDEZVOUS_SERVER，
+          # 设置它即可推导出 http://主机:21114；手填时才替换 src/common.rs。
+          AUTO_API="${SERVER_DOMAIN%%:*}:21114"
+          if [ -z "$API_SERVER" ] || [ "$API_SERVER" = "$AUTO_API" ]; then
+            API_IS_DEFAULT=true
+            echo "API 地址未填（或等于自动拼接值），设置 PROD_RENDEZVOUS_SERVER 以启用自动推导"
+          else
+            API_IS_DEFAULT=false
+            if [[ ! "$API_SERVER" =~ ^https?:// ]]; then
+              echo "Error: API_SERVER must start with http:// or https://, got: '$API_SERVER'"
+              exit 1
+            fi
+            echo "使用手填 API 地址：$API_SERVER"
+          fi
+          export API_IS_DEFAULT
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          server = os.environ["SERVER_DOMAIN"]
+          api = os.environ["API_SERVER"]
+          if os.environ["API_IS_DEFAULT"] == "true":
+              path = "./libs/hbb_common/src/config.rs"
+              with open(path, "r", encoding="utf-8") as f:
+                  source = f.read()
+              pattern = r'(pub\s+static\s+ref\s+PROD_RENDEZVOUS_SERVER\s*:\s*RwLock<String>\s*=\s*RwLock::new\()"(?:[^"\\]|\\.)*"(\s*\.to_owned\(\)\s*\)\s*;)'
+              source, count = re.subn(
+                  pattern,
+                  lambda m: m.group(1) + json.dumps(server) + m.group(2),
+                  source,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("PROD_RENDEZVOUS_SERVER definition not found")
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(source)
+          else:
+              path = "./src/common.rs"
+              with open(path, "r", encoding="utf-8") as f:
+                  source = f.read()
+              if "https://admin.rustdesk.com" not in source:
+                  raise SystemExit("default API server definition not found")
+              source = source.replace("https://admin.rustdesk.com", api, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(source)
+          PY
 
           echo "=== Verification ==="
-          grep -nE "RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
+          grep -nE "PROD_RENDEZVOUS_SERVER|RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
+          if [ "$API_IS_DEFAULT" = false ]; then
+            grep -n "admin.rustdesk.com\|$API_SERVER" ./src/common.rs | head -5
+          fi
 
       - name: allow custom.txt
         uses: nick-fields/retry@v4
@@ -1099,7 +1233,39 @@ jobs:
             python forcePresetPassword.py
             wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
-            echo -n '${{ env.custom }}' > ./custom_.txt
+            # 删除 rdgen 在 API 留空时写入的无协议 "主机:21114"，让客户端用
+            # 编译阶段设置的 PROD_RENDEZVOUS_SERVER 推导出 http://主机:21114。
+            CUSTOM='${{ env.custom }}' SERVER_DOMAIN='${{ env.server }}' API_SERVER='${{ env.apiServer }}' python3 - <<'PY'
+            import base64
+            import json
+            import os
+
+            raw = os.environ["CUSTOM"].strip()
+            data = json.loads(base64.b64decode(raw, validate=True))
+            server = os.environ["SERVER_DOMAIN"]
+            api = os.environ["API_SERVER"]
+            auto_api = f"{server.split(':', 1)[0]}:21114"
+            api_is_default = not api or api == auto_api
+            removed = False
+            for section in ("override-settings", "default-settings"):
+                settings = data.get(section, {})
+                if "api-server" in settings:
+                    value = settings["api-server"]
+                    if api_is_default and (not value or value == auto_api):
+                        del settings["api-server"]
+                        removed = True
+            encoded = base64.b64encode(
+                json.dumps(data, separators=(",", ":")).encode("utf-8")
+            ).decode("ascii")
+            with open("./custom_.txt", "w", encoding="ascii") as f:
+                f.write(encoded)
+            if removed:
+                print("Removed automatic api-server from custom_.txt")
+            elif api_is_default:
+                print("custom_.txt has no explicit api-server")
+            else:
+                print(f"Kept explicit api-server: {api}")
+            PY
 
       - name: apply theme colors
         shell: bash
